@@ -94,14 +94,20 @@
   (let
     (
       (current-history (default-to (list) (map-get? part-history part-id)))
+      (current-time (unwrap-panic (ft-get-time-unix)))
       (new-event {
           event-type: event-type,
           actor: actor,
-          timestamp: (as-max-len? (get-time (ft-get-time-unix)) u10), ;; Using mock timestamp for now, replace with actual chain timestamp or oracle if needed
-          details: (as-max-len? details u256)
+          timestamp: current-time,
+          details: details
       })
     )
-    (ok (map-set part-history part-id (as-max-len? (append current-history new-event) u20)))
+    ;; If we already have 20 events, just store the new one
+    ;; Otherwise append to the existing history
+    (if (>= (len current-history) u20)
+        (ok (map-set part-history part-id (list new-event)))
+        (ok (map-set part-history part-id (unwrap! (as-max-len? (append current-history new-event) u20) (err u0))))
+    )
   ))
 
 ;; --- Public Functions ---
@@ -114,8 +120,8 @@
 ;; @returns `(ok true)` if successful, an error otherwise.
 (define-public (register-manufacturer (new-manufacturer principal) (manufacturer-name (string-ascii 100)))
   (begin
-    (assert-is-contract-owner)
-    (asserts! (not (is-eq new-manufacturer (principal u0))) ERR-INVALID-INPUT)
+    (try! (assert-is-contract-owner))
+    (asserts! (not (is-eq new-manufacturer 'SP000000000000000000002Q6VF78)) ERR-INVALID-INPUT)
     (asserts! (not (is-manufacturer new-manufacturer)) ERR-MANUFACTURER-ALREADY-REGISTERED)
     (asserts! (<= (len manufacturer-name) u100) ERR-MANUFACTURER-NAME-TOO-LONG)
     (ok (map-set authorized-manufacturers new-manufacturer { name: manufacturer-name, is-active: true }))
@@ -126,7 +132,7 @@
 ;; @returns `(ok true)` if successful, an error otherwise.
 (define-public (deactivate-manufacturer (existing-manufacturer principal))
   (begin
-    (assert-is-contract-owner)
+    (try! (assert-is-contract-owner))
     (asserts! (is-manufacturer existing-manufacturer) ERR-MANUFACTURER-NOT-REGISTERED)
     (ok (map-set authorized-manufacturers existing-manufacturer { name: (get name (unwrap! (map-get? authorized-manufacturers existing-manufacturer) (err u0))), is-active: false }))
   ))
@@ -136,8 +142,8 @@
 ;; @returns `(ok true)` if successful, an error otherwise.
 (define-public (register-inspector (new-inspector principal))
   (begin
-    (assert-is-contract-owner)
-    (asserts! (not (is-eq new-inspector (principal u0))) ERR-INVALID-INPUT)
+    (try! (assert-is-contract-owner))
+    (asserts! (not (is-eq new-inspector 'SP000000000000000000002Q6VF78)) ERR-INVALID-INPUT)
     (asserts! (not (is-inspector new-inspector)) ERR-INSPECTOR-ALREADY-REGISTERED)
     (ok (map-set authorized-inspectors new-inspector true))
   ))
@@ -147,7 +153,7 @@
 ;; @returns `(ok true)` if successful, an error otherwise.
 (define-public (deactivate-inspector (existing-inspector principal))
   (begin
-    (assert-is-contract-owner)
+    (try! (assert-is-contract-owner))
     (asserts! (is-inspector existing-inspector) ERR-INSPECTOR-NOT-REGISTERED)
     (ok (map-set authorized-inspectors existing-inspector false))
   ))
@@ -169,12 +175,13 @@
   (let
     (
       (new-part-id (var-get next-part-id))
-      (current-time (as-max-len? (get-time (ft-get-time-unix)) u10))
+      (current-time (unwrap-panic (ft-get-time-unix)))
     )
     (asserts! (is-manufacturer tx-sender) ERR-NOT-AUTHORIZED)
     (asserts! (<= (len manufacturer-name) u100) ERR-MANUFACTURER-NAME-TOO-LONG)
     (asserts! (<= (len model-name) u100) ERR-MODEL-NAME-TOO-LONG)
     (asserts! (<= (len serial-num) u100) ERR-SERIAL-NUMBER-TOO-LONG)
+    (asserts! (> mfg-date u0) ERR-INVALID-INPUT)
 
     (map-set part-data new-part-id {
         manufacturer: manufacturer-name,
@@ -182,14 +189,14 @@
         serial-number: serial-num,
         mfg-date: mfg-date,
         current-owner: tx-sender,
-        status: (str "Manufactured" (err u0)),
+        status: "Manufactured",
         last-update-time: current-time
     })
     (unwrap! (add-to-part-history
         new-part-id
-        (str "Manufactured" (err u0))
+        "Manufactured"
         tx-sender
-        (str "Part registered by " (principal-to-string tx-sender) (err u0))
+        "Part registered by manufacturer"
     ) (err u0))
     (var-set next-part-id (+ new-part-id u1))
     (ok new-part-id)
@@ -203,10 +210,10 @@
   (let
     (
       (part (unwrap! (map-get? part-data part-id) ERR-INVALID-PART-ID))
-      (current-time (as-max-len? (get-time (ft-get-time-unix)) u10))
+      (current-time (unwrap-panic (ft-get-time-unix)))
     )
     (asserts! (or (is-eq tx-sender (get current-owner part)) (is-inspector tx-sender)) ERR-NOT-AUTHORIZED)
-    (asserts! (not (is-eq new-owner (principal u0))) ERR-PART-OWNER-CANNOT-BE-ZERO-ADDRESS)
+    (asserts! (not (is-eq new-owner 'SP000000000000000000002Q6VF78)) ERR-PART-OWNER-CANNOT-BE-ZERO-ADDRESS)
 
     (map-set part-data part-id (merge part {
         current-owner: new-owner,
@@ -214,10 +221,9 @@
     }))
     (unwrap! (add-to-part-history
         part-id
-        (str "Ownership Transfer" (err u0))
+        "Ownership Transfer"
         tx-sender
-        (concat (str "Ownership transferred from " (principal-to-string (get current-owner part)) (err u0))
-                (str " to " (principal-to-string new-owner) (err u0)))
+        "Ownership transferred to new owner"
     ) (err u0))
     (ok true)
   ))
@@ -231,7 +237,7 @@
   (let
     (
       (part (unwrap! (map-get? part-data part-id) ERR-INVALID-PART-ID))
-      (current-time (as-max-len? (get-time (ft-get-time-unix)) u10))
+      (current-time (unwrap-panic (ft-get-time-unix)))
     )
     (asserts! (or
       (is-eq tx-sender (get current-owner part))
@@ -242,7 +248,7 @@
     (asserts! (<= (len details) u256) ERR-DETAIL-STRING-TOO-LONG)
 
     ;; Example of basic status transition validation (can be expanded)
-    (asserts! (not (and (is-eq (get status part) (str "Retired" (err u0))) (not (is-eq new-status (str "Retired" (err u0))))) ) ERR-INVALID-STATUS-TRANSITION)
+    (asserts! (not (and (is-eq (get status part) "Retired") (not (is-eq new-status "Retired")))) ERR-INVALID-STATUS-TRANSITION)
 
     (map-set part-data part-id (merge part {
         status: new-status,
@@ -250,11 +256,9 @@
     }))
     (unwrap! (add-to-part-history
         part-id
-        (str "Status Update" (err u0))
+        "Status Update"
         tx-sender
-        (concat (concat (str "Status changed from " (get status part) (err u0))
-                        (str " to " new-status (err u0)))
-                (concat (str ". Details: " details (err u0)) (err u0)))
+        details
     ) (err u0))
     (ok true)
   ))
@@ -273,7 +277,7 @@
 
     (unwrap! (add-to-part-history
         part-id
-        (str "Maintenance" (err u0))
+        "Maintenance"
         tx-sender
         maintenance-details
     ) (err u0))
@@ -289,17 +293,17 @@
   (let
     (
       (part (unwrap! (map-get? part-data part-id) ERR-INVALID-PART-ID))
-      (outcome-string (if is-passed (str "Passed" (err u0)) (str "Failed" (err u0))))
+      (outcome-string (if is-passed "Passed" "Failed"))
     )
-    (assert-is-authorized-inspector)
+    (try! (assert-is-authorized-inspector))
     (asserts! (<= (len inspection-result) u256) ERR-DETAIL-STRING-TOO-LONG)
+    (asserts! (> part-id u0) ERR-INVALID-PART-ID)
 
     (unwrap! (add-to-part-history
         part-id
-        (str "Inspection" (err u0))
+        "Inspection"
         tx-sender
-        (concat (concat (str "Inspection: " outcome-string (err u0))
-                        (str ". Result: " inspection-result (err u0))) (err u0))
+        inspection-result
     ) (err u0))
     (ok true)
   ))
@@ -344,9 +348,9 @@
 ;; would ideally come from an oracle or be approximated via `tx-sender` or block data if
 ;; a precise time is not critical and `block-height` usage is allowed (which it's not here).
 (define-private (ft-get-time-unix)
-    ;; For testing purposes, we can hardcode a value or use a mock oracle.
-    ;; In a real Stacks dApp, if absolute time is critical and `block-height` is forbidden,
-    ;; an oracle design pattern would be used.
+    ;; For testing purposes, we hardcode a value to simulate a timestamp.
+    ;; In a real Stacks dApp, if absolute time is critical, an oracle design pattern would be used.
+    ;; This function returns the mock timestamp for testing purposes.
     (ok u1678886400) ;; Example: March 15, 2023 12:00:00 PM UTC
 )
 
